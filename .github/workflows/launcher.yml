@@ -1,0 +1,332 @@
+name: launcher
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/cache@v4
+        with:
+          path: k.jks
+          key: launcher-key
+      - name: build
+        run: |
+          mkdir -p src res/values cls out
+          cat > res/values/s.xml <<'EOF'
+          <resources><style name="T" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+            <item name="android:windowShowWallpaper">true</item>
+            <item name="android:windowIsTranslucent">true</item>
+            <item name="android:windowBackground">@android:color/transparent</item>
+            <item name="android:statusBarColor">@android:color/transparent</item>
+            <item name="android:navigationBarColor">@android:color/transparent</item>
+          </style></resources>
+          EOF
+          cat > AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.eye.launcher" android:versionCode="1" android:versionName="1.0">
+            <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34"/>
+            <queries><intent>
+              <action android:name="android.intent.action.MAIN"/>
+              <category android:name="android.intent.category.LAUNCHER"/>
+            </intent></queries>
+            <application android:label="Мой лаунчер">
+              <activity android:name=".Main" android:exported="true" android:theme="@style/T" android:launchMode="singleTask" android:screenOrientation="portrait">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.HOME"/>
+                  <category android:name="android.intent.category.DEFAULT"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > src/Main.java <<'EOF'
+          package com.eye.launcher;
+          import android.animation.ValueAnimator;
+          import android.app.*;
+          import android.content.*;
+          import android.content.pm.*;
+          import android.graphics.*;
+          import android.graphics.drawable.*;
+          import android.net.Uri;
+          import android.os.*;
+          import android.provider.Settings;
+          import android.text.TextUtils;
+          import android.view.*;
+          import android.view.animation.DecelerateInterpolator;
+          import android.widget.*;
+          import java.util.*;
+          public class Main extends Activity {
+            static class App { String name, id; ComponentName cn; ApplicationInfo info; Bitmap icon; }
+            final String[] CATS = {"Игры", "Соцсети", "Медиа", "Настройки", "Другое"};
+            final ArrayList<App> all = new ArrayList<>(), shown = new ArrayList<>();
+            SharedPreferences sp;
+            FrameLayout root, home;
+            LinearLayout drawer, tabs, dock;
+            GridView grid;
+            BaseAdapter adapter;
+            ValueAnimator anim;
+            int cat, gen;
+            float p;
+            final BroadcastReceiver rec = new BroadcastReceiver() {
+              public void onReceive(Context c, Intent i) { load(); }
+            };
+            int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+
+            protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              sp = getSharedPreferences("s", 0);
+              final int slop = ViewConfiguration.get(this).getScaledTouchSlop();
+              root = new FrameLayout(this) {
+                float x0, y0, start;
+                public boolean onInterceptTouchEvent(MotionEvent e) {
+                  if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    if (anim != null) anim.cancel();
+                    x0 = e.getX(); y0 = e.getY(); start = p;
+                  } else if (e.getActionMasked() == MotionEvent.ACTION_MOVE) {
+                    float dx = e.getX() - x0, dy = e.getY() - y0;
+                    if (Math.abs(dy) > slop && Math.abs(dy) > Math.abs(dx))
+                      return start < 0.5f ? dy < 0 : dy > 0 && !grid.canScrollVertically(-1);
+                  }
+                  return false;
+                }
+                public boolean onTouchEvent(MotionEvent e) {
+                  int a = e.getActionMasked();
+                  if (a == MotionEvent.ACTION_MOVE)
+                    slide(Math.max(0, Math.min(1, start - (e.getY() - y0) / (getHeight() * 0.6f))));
+                  else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL)
+                    fly(p > (start < 0.5f ? 0.15f : 0.85f) ? 1 : 0);
+                  return true;
+                }
+              };
+              home = new FrameLayout(this);
+              LinearLayout col = new LinearLayout(this);
+              col.setOrientation(LinearLayout.VERTICAL);
+              for (int i = 0; i < 2; i++) {
+                TextClock t = new TextClock(this);
+                String f = i == 0 ? "HH:mm" : "EEEE, d MMMM";
+                t.setFormat12Hour(f); t.setFormat24Hour(f);
+                t.setTextSize(i == 0 ? 64 : 16); t.setTextColor(Color.WHITE); t.setGravity(Gravity.CENTER);
+                t.setShadowLayer(8, 0, 2, Color.BLACK);
+                col.addView(t, -1, -2);
+              }
+              col.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1));
+              dock = new LinearLayout(this);
+              dock.setPadding(dp(8), 0, dp(8), dp(20));
+              col.addView(dock, -1, -2);
+              home.addView(col, -1, -1);
+              TextView gear = new TextView(this);
+              gear.setText("⚙"); gear.setTextSize(24); gear.setTextColor(Color.WHITE);
+              gear.setPadding(dp(16), dp(8), dp(16), dp(16));
+              gear.setOnClickListener(v -> settings());
+              home.addView(gear, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.RIGHT));
+              drawer = new LinearLayout(this);
+              drawer.setOrientation(LinearLayout.VERTICAL);
+              tabs = new LinearLayout(this);
+              for (int i = 0; i < CATS.length; i++) {
+                final int n = i;
+                TextView t = new TextView(this);
+                t.setText(CATS[i]); t.setTextSize(13); t.setGravity(Gravity.CENTER);
+                t.setPadding(0, dp(18), 0, dp(18));
+                t.setOnClickListener(v -> { cat = n; refresh(); grid.setSelection(0); });
+                tabs.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+              }
+              drawer.addView(tabs, -1, -2);
+              grid = new GridView(this);
+              grid.setNumColumns(4);
+              grid.setVerticalSpacing(dp(18));
+              adapter = new BaseAdapter() {
+                public int getCount() { return shown.size(); }
+                public Object getItem(int i) { return shown.get(i); }
+                public long getItemId(int i) { return i; }
+                public View getView(int i, View old, ViewGroup g) { return cell((TextView) old, shown.get(i)); }
+              };
+              grid.setAdapter(adapter);
+              grid.setOnItemClickListener((g, v, i, id) -> launch(shown.get(i)));
+              grid.setOnItemLongClickListener((g, v, i, id) -> { menu(shown.get(i)); return true; });
+              drawer.addView(grid, new LinearLayout.LayoutParams(-1, 0, 1));
+              drawer.setVisibility(View.INVISIBLE);
+              root.addView(home, -1, -1);
+              root.addView(drawer, -1, -1);
+              setContentView(root);
+              IntentFilter f = new IntentFilter(Intent.ACTION_PACKAGE_ADDED);
+              f.addAction(Intent.ACTION_PACKAGE_REMOVED);
+              f.addAction(Intent.ACTION_PACKAGE_CHANGED);
+              f.addDataScheme("package");
+              registerReceiver(rec, f);
+              load();
+            }
+            protected void onDestroy() { super.onDestroy(); unregisterReceiver(rec); }
+            protected void onStop() { super.onStop(); if (anim != null) anim.cancel(); slide(0); }
+            protected void onNewIntent(Intent i) { super.onNewIntent(i); fly(0); }
+            public void onBackPressed() { fly(0); }
+
+            void slide(float v) {
+              p = v;
+              drawer.setVisibility(v > 0 ? View.VISIBLE : View.INVISIBLE);
+              drawer.setTranslationY((1 - v) * root.getHeight() * 0.6f);
+              drawer.setAlpha(v);
+              home.setAlpha(1 - v);
+              home.setVisibility(v < 1 ? View.VISIBLE : View.INVISIBLE);
+              root.setBackgroundColor((int) (v * 150) << 24);
+              if (Build.VERSION.SDK_INT >= 31) getWindow().setBackgroundBlurRadius((int) (v * dp(40)));
+            }
+            void fly(float to) {
+              if (anim != null) anim.cancel();
+              anim = ValueAnimator.ofFloat(p, to);
+              anim.setDuration(220);
+              anim.setInterpolator(new DecelerateInterpolator());
+              anim.addUpdateListener(a -> slide((float) a.getAnimatedValue()));
+              anim.start();
+            }
+            void load() {
+              final int g = ++gen;
+              new Thread(() -> {
+                PackageManager pm = getPackageManager();
+                final ArrayList<App> list = new ArrayList<>();
+                Intent q = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+                for (ResolveInfo r : pm.queryIntentActivities(q, 0)) {
+                  if (r.activityInfo.packageName.equals(getPackageName())) continue;
+                  App a = new App();
+                  a.name = r.loadLabel(pm).toString();
+                  a.cn = new ComponentName(r.activityInfo.packageName, r.activityInfo.name);
+                  a.id = a.cn.flattenToString();
+                  a.info = r.activityInfo.applicationInfo;
+                  a.icon = icon(r.loadIcon(pm));
+                  list.add(a);
+                }
+                Collections.sort(list, (x, y) -> x.name.compareToIgnoreCase(y.name));
+                runOnUiThread(() -> { if (g == gen) { all.clear(); all.addAll(list); refresh(); } });
+              }).start();
+            }
+            Bitmap icon(Drawable d) {
+              int s = dp(56), shape = sp.getInt("shape", 0);
+              Bitmap src = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+              Canvas c = new Canvas(src);
+              if (shape != 0 && d instanceof AdaptiveIconDrawable) {
+                AdaptiveIconDrawable ad = (AdaptiveIconDrawable) d;
+                for (Drawable layer : new Drawable[]{ad.getBackground(), ad.getForeground()}) {
+                  if (layer == null) continue;
+                  layer.setBounds(-s / 4, -s / 4, s + s / 4, s + s / 4);
+                  layer.draw(c);
+                }
+              } else {
+                int m = shape == 0 ? 0 : s / 8;
+                if (shape != 0) c.drawColor(Color.WHITE);
+                d.setBounds(m, m, s - m, s - m);
+                d.draw(c);
+              }
+              Bitmap out = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+              Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+              paint.setShader(new BitmapShader(src, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
+              if (sp.getBoolean("gray", false)) {
+                ColorMatrix m = new ColorMatrix();
+                m.setSaturation(0);
+                paint.setColorFilter(new ColorMatrixColorFilter(m));
+              }
+              Canvas o = new Canvas(out);
+              if (shape == 1) o.drawCircle(s / 2f, s / 2f, s / 2f, paint);
+              else if (shape == 2) o.drawRoundRect(0, 0, s, s, s * 0.08f, s * 0.08f, paint);
+              else o.drawRect(0, 0, s, s, paint);
+              out.setDensity(getResources().getDisplayMetrics().densityDpi);
+              return out;
+            }
+            int auto(App a) {
+              String k = a.cn.getPackageName().toLowerCase();
+              int c = a.info.category;
+              if (c == ApplicationInfo.CATEGORY_GAME || (a.info.flags & ApplicationInfo.FLAG_IS_GAME) != 0) return 0;
+              if (k.matches(".*(setting|security|cleaner|systemmanager|phonemaster).*")) return 3;
+              if (c == ApplicationInfo.CATEGORY_SOCIAL || k.matches(".*(telegram|whatsapp|vkontakte|discord|instagram|facebook|viber|messag|mms|twitter|snapchat|musically|reddit|oneme).*")) return 1;
+              if (c == ApplicationInfo.CATEGORY_AUDIO || c == ApplicationInfo.CATEGORY_VIDEO || c == ApplicationInfo.CATEGORY_IMAGE
+                  || k.matches(".*(youtube|music|video|gallery|photo|camera|player|rutube|spotify|media).*")) return 2;
+              return 4;
+            }
+            ArrayList<String> pins() {
+              ArrayList<String> l = new ArrayList<>(Arrays.asList(sp.getString("dock", "").split("\n")));
+              l.remove("");
+              return l;
+            }
+            TextView cell(TextView t, App a) {
+              if (t == null) {
+                t = new TextView(this);
+                t.setGravity(Gravity.CENTER); t.setTextSize(12); t.setTextColor(Color.WHITE);
+                t.setSingleLine(true); t.setEllipsize(TextUtils.TruncateAt.END);
+                t.setShadowLayer(4, 0, 1, Color.BLACK);
+                t.setPadding(dp(4), dp(4), dp(4), dp(4));
+              }
+              t.setText(a.name);
+              t.setCompoundDrawablesWithIntrinsicBounds(null, new BitmapDrawable(getResources(), a.icon), null, null);
+              return t;
+            }
+            void refresh() {
+              shown.clear();
+              for (App a : all) if (sp.getInt("c" + a.id, auto(a)) == cat) shown.add(a);
+              adapter.notifyDataSetChanged();
+              for (int i = 0; i < CATS.length; i++)
+                ((TextView) tabs.getChildAt(i)).setTextColor(i == cat ? Color.WHITE : 0xFF888888);
+              dock.removeAllViews();
+              for (String id : pins())
+                for (App a : all)
+                  if (a.id.equals(id)) {
+                    TextView t = cell(null, a);
+                    t.setOnClickListener(v -> launch(a));
+                    t.setOnLongClickListener(v -> { menu(a); return true; });
+                    dock.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+                  }
+              if (dock.getChildCount() == 0) {
+                TextView t = new TextView(this);
+                t.setText("Свайп вверх — приложения\nУдерживайте значок — меню");
+                t.setTextColor(Color.WHITE); t.setGravity(Gravity.CENTER);
+                dock.addView(t, -1, -2);
+              }
+            }
+            void launch(App a) {
+              try {
+                startActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setComponent(a.cn)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED));
+              } catch (Exception e) { Toast.makeText(this, "Не удалось открыть", Toast.LENGTH_SHORT).show(); }
+            }
+            void menu(App a) {
+              String[] items = {pins().contains(a.id) ? "Убрать с главного экрана" : "На главный экран",
+                  "В раздел «Игры»", "В раздел «Соцсети»", "В раздел «Медиа»", "В раздел «Настройки»", "В раздел «Другое»", "О приложении / удалить"};
+              new AlertDialog.Builder(this).setTitle(a.name).setItems(items, (d, w) -> {
+                if (w == 0) {
+                  ArrayList<String> l = pins();
+                  if (!l.remove(a.id)) {
+                    if (l.size() < 5) l.add(a.id);
+                    else Toast.makeText(this, "Максимум 5", Toast.LENGTH_SHORT).show();
+                  }
+                  sp.edit().putString("dock", String.join("\n", l)).apply();
+                } else if (w <= 5) sp.edit().putInt("c" + a.id, w - 1).apply();
+                else startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + a.cn.getPackageName())));
+                refresh();
+              }).show();
+            }
+            void settings() {
+              String[] items = {"Значки: обычные", "Значки: круглые", "Значки: квадратные",
+                  sp.getBoolean("gray", false) ? "Значки: цветные" : "Значки: серые", "Выбрать обои", "Сделать основным лаунчером"};
+              new AlertDialog.Builder(this).setTitle("Настройки лаунчера").setItems(items, (d, w) -> {
+                if (w < 3) sp.edit().putInt("shape", w).apply();
+                else if (w == 3) sp.edit().putBoolean("gray", !sp.getBoolean("gray", false)).apply();
+                else {
+                  startActivity(new Intent(w == 4 ? Intent.ACTION_SET_WALLPAPER : Settings.ACTION_HOME_SETTINGS));
+                  return;
+                }
+                load();
+              }).show();
+            }
+          }
+          EOF
+          BT=$ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)
+          JAR=$(ls $ANDROID_HOME/platforms/android-*/android.jar | sort -V | tail -1)
+          $BT/aapt2 compile --dir res -o res.zip
+          $BT/aapt2 link -I $JAR --manifest AndroidManifest.xml -o base.apk res.zip
+          javac -encoding UTF-8 -source 8 -target 8 -classpath $JAR -d cls src/Main.java
+          $BT/d8 --min-api 26 --lib $JAR --output out $(find cls -name '*.class')
+          zip -j base.apk out/classes.dex
+          $BT/zipalign -f 4 base.apk launcher.apk
+          [ -f k.jks ] || keytool -genkeypair -keystore k.jks -storepass android -keypass android -alias k -keyalg RSA -validity 10000 -dname CN=launcher
+          $BT/apksigner sign --ks k.jks --ks-pass pass:android launcher.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: launcher-apk
+          path: launcher.apk
