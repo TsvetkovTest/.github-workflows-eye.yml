@@ -1,0 +1,256 @@
+name: eye
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: build
+        run: |
+          mkdir -p src res/xml cls out
+          echo '<wallpaper xmlns:android="http://schemas.android.com/apk/res/android"/>' > res/xml/w.xml
+          cat > AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.eye.wall" android:versionCode="1" android:versionName="1.0">
+            <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34"/>
+            <uses-feature android:name="android.software.live_wallpaper"/>
+            <application android:label="Радужный глаз">
+              <activity android:name=".Main" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <service android:name=".Eye" android:exported="true" android:permission="android.permission.BIND_WALLPAPER">
+                <intent-filter><action android:name="android.service.wallpaper.WallpaperService"/></intent-filter>
+                <meta-data android:name="android.service.wallpaper" android:resource="@xml/w"/>
+              </service>
+            </application>
+          </manifest>
+          EOF
+          cat > src/Main.java <<'EOF'
+          package com.eye.wall;
+          import android.app.*;
+          import android.app.WallpaperManager;
+          import android.content.*;
+          import android.os.Bundle;
+          public class Main extends Activity {
+            protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              Intent i = new Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER);
+              i.putExtra(WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT, new ComponentName(this, Eye.class));
+              try { startActivity(i); }
+              catch (Exception e) { startActivity(new Intent(WallpaperManager.ACTION_LIVE_WALLPAPER_CHOOSER)); }
+              finish();
+            }
+          }
+          EOF
+          cat > src/Eye.java <<'EOF'
+          package com.eye.wall;
+          import android.graphics.*;
+          import android.os.*;
+          import android.service.wallpaper.WallpaperService;
+          import android.view.*;
+          import java.util.Random;
+          public class Eye extends WallpaperService {
+            public Engine onCreateEngine() { return new E(); }
+            class E extends Engine {
+              final Handler h = new Handler(Looper.getMainLooper());
+              final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG), q = new Paint(Paint.ANTI_ALIAS_FLAG), g = new Paint();
+              final Random r = new Random();
+              final char[] code = "01{}[]()<>;=+-*/&|!#$%?:".toCharArray();
+              final int[] hi = new int[360], low = new int[360];
+              final float[][][] pos = {
+                {{.5f,.5f}},
+                {{.5f,.32f},{.5f,.68f}},
+                {{.5f,.23f},{.5f,.5f},{.5f,.77f}},
+                {{.27f,.36f},{.73f,.36f},{.27f,.64f},{.73f,.64f}},
+                {{.27f,.3f},{.73f,.3f},{.27f,.7f},{.73f,.7f},{.5f,.5f}}};
+              final float[] size = {1f,.85f,.65f,.48f,.48f};
+              final float[] tx = new float[5], ty = new float[5], ex = new float[5], ey = new float[5],
+                es = new float[5], lx = new float[5], ly = new float[5];
+              int touches, shown = 1;
+              long lastTouch, blinkAt = SystemClock.uptimeMillis() + 3000;
+              final Runnable loop = this::draw;
+
+              public void onCreate(SurfaceHolder s) {
+                super.onCreate(s);
+                setTouchEventsEnabled(true);
+                p.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+                p.setTextAlign(Paint.Align.CENTER);
+                q.setStrokeCap(Paint.Cap.ROUND);
+                for (int i = 0; i < 360; i++) {
+                  hi[i] = Color.HSVToColor(new float[]{i, 0.9f, 1f});
+                  low[i] = Color.HSVToColor(new float[]{i, 1f, 0.4f});
+                }
+              }
+              public void onVisibilityChanged(boolean v) {
+                h.removeCallbacks(loop);
+                if (v) h.post(loop); else touches = 0;
+              }
+              public void onSurfaceDestroyed(SurfaceHolder s) {
+                super.onSurfaceDestroyed(s);
+                h.removeCallbacks(loop);
+              }
+              public void onTouchEvent(MotionEvent e) {
+                int a = e.getActionMasked(), n = 0;
+                if (a != MotionEvent.ACTION_UP && a != MotionEvent.ACTION_CANCEL) {
+                  for (int i = 0; i < e.getPointerCount() && n < 5; i++) {
+                    if (a == MotionEvent.ACTION_POINTER_UP && i == e.getActionIndex()) continue;
+                    tx[n] = e.getX(i); ty[n] = e.getY(i); n++;
+                  }
+                }
+                touches = n;
+                lastTouch = SystemClock.uptimeMillis();
+              }
+              void draw() {
+                h.removeCallbacks(loop);
+                SurfaceHolder s = getSurfaceHolder();
+                Canvas c = null;
+                try {
+                  c = s.lockHardwareCanvas();
+                  if (c != null) paint(c);
+                } finally {
+                  if (c != null) s.unlockCanvasAndPost(c);
+                }
+                if (isVisible()) h.postDelayed(loop, 33);
+              }
+              void paint(Canvas c) {
+                c.drawColor(Color.BLACK);
+                long now = SystemClock.uptimeMillis();
+                float w = c.getWidth(), ht = c.getHeight(), base = Math.min(w * 0.47f, ht * 0.7f);
+                if (now > blinkAt + 800) blinkAt = now + 2000 + r.nextInt(4000);
+                if (touches > 0) shown = touches;
+                else if (now - lastTouch > 1200) {
+                  shown = 1;
+                  tx[0] = w / 2 + (float) Math.sin(now / 900.0) * base * 0.7f;
+                  ty[0] = ht / 2 + (float) Math.sin(now / 1900.0) * base * 0.3f;
+                }
+                for (int i = 0; i < 5; i++) {
+                  boolean on = i < shown;
+                  float gx = on ? pos[shown - 1][i][0] * w : ex[0];
+                  float gy = on ? pos[shown - 1][i][1] * ht : ey[0];
+                  float gs = on ? size[shown - 1] : 0;
+                  if (i == 0 && es[0] == 0) { ex[0] = gx; ey[0] = gy; es[0] = gs; }
+                  ex[i] += (gx - ex[i]) * 0.2f;
+                  ey[i] += (gy - ey[i]) * 0.2f;
+                  es[i] += (gs - es[i]) * 0.2f;
+                  if (es[i] < 0.08f) continue;
+                  float W = base * es[i], H = W * 0.6f;
+                  int k = on ? i : 0;
+                  float dx = tx[k] - ex[i], dy = ty[k] - ey[i];
+                  float d = (float) Math.hypot(dx, dy) + 0.001f, m = Math.min(1, d / W) / d;
+                  lx[i] += (dx * m * W * 0.3f - lx[i]) * 0.3f;
+                  ly[i] += (dy * m * H * 0.25f - ly[i]) * 0.3f;
+                  float t = (now - blinkAt - i * 90) / 260f;
+                  float open = t > 0 && t < 1 ? Math.abs(1 - 2 * t) : 1;
+                  eye(c, i, now, W, H, Math.max(W / 22, base / 30), open);
+                }
+              }
+              float top(float u, float H) {
+                return -H * Math.max(0, 1 - u * u) * (0.65f + 0.35f * Math.min(1, Math.abs(u) * 2));
+              }
+              float bot(float u, float H) { return H * 0.85f * Math.max(0, 1 - u * u); }
+              void eye(Canvas c, int i, long now, float W, float H, float cell, float open) {
+                float cx = ex[i], cy = ey[i], ix = lx[i], iy = ly[i], R = H * 0.82f;
+                float shift = (now % 3600) / 10f + i * 70;
+                int hue = (int) shift % 360;
+                g.setShader(new RadialGradient(cx, cy, W * 1.35f, (hi[hue] & 0xFFFFFF) | 0x55000000, 0, Shader.TileMode.CLAMP));
+                c.drawCircle(cx, cy, W * 1.35f, g);
+                // прожилки
+                q.setStrokeWidth(cell * 0.18f);
+                for (int j = 0; j < 16; j++) {
+                  double a = j * Math.PI / 8 + 0.2;
+                  float sx = (float) Math.cos(a) * W * 0.9f, u = sx / W;
+                  float sy = Math.max(top(u, H) * open, Math.min(bot(u, H) * open, (float) Math.sin(a) * H));
+                  float endX = ix + (float) Math.cos(a) * R, endY = iy + (float) Math.sin(a) * R * open;
+                  float ax = sx, ay = sy;
+                  q.setColor(hi[(hue + j * 22) % 360]);
+                  q.setAlpha(130);
+                  for (int k = 1; k <= 5; k++) {
+                    float t = k / 5f, jit = (float) Math.sin(j * 12.9 + k * 7.3) * cell * 1.4f * (1 - t);
+                    float bx = sx + (endX - sx) * t + jit * (float) Math.sin(a);
+                    float by = sy + (endY - sy) * t - jit * (float) Math.cos(a);
+                    c.drawLine(cx + ax, cy + ay, cx + bx, cy + by, q);
+                    ax = bx; ay = by;
+                  }
+                }
+                // глаз из кода, зрачок щелью
+                p.setTextSize(cell * 1.25f);
+                float pw = R * (0.16f + 0.08f * (float) Math.sin(now / 500.0)), ph = R * 0.92f;
+                boolean glitch = now % 3700 < 130;
+                int id = 0, row = 0;
+                for (float y = -H; y <= H; y += cell) {
+                  float off = glitch && row % 4 == 0 ? cell * 2.5f : 0;
+                  row++;
+                  for (float x = -W; x <= W; x += cell * 0.8f) {
+                    id++;
+                    float u = x / W;
+                    if (y < top(u, H) * open || y > bot(u, H) * open) continue;
+                    float rx = x - ix, ry = y - iy, v = ry / ph;
+                    float half = Math.abs(v) < 1 ? pw * (1 - v * v) : -cell;
+                    if (Math.abs(rx) < half) continue;
+                    float d = (float) Math.hypot(rx, ry);
+                    int color;
+                    if (Math.abs(rx) < half + cell) color = hi[(hue + 180) % 360];
+                    else if (d < R) {
+                      double a = Math.atan2(ry, rx);
+                      int n = (int) (a * 180 / Math.PI + 360 + d / R * 220 + shift) % 360;
+                      color = Math.sin(a * 18 + d / cell) > -0.3 && d < R - cell * 1.5f ? hi[n] : low[n];
+                    } else {
+                      if (id % 3 == 0) continue;
+                      color = low[(int) (shift + u * 180 + 360) % 360];
+                    }
+                    p.setColor(color);
+                    c.drawText(code, (id * 7 + id / 3 + (int) (now / 350)) % code.length, 1, cx + x + off, cy + y + cell / 2, p);
+                  }
+                }
+                // веки и острые ресницы
+                float px = -W, pt = 0, pb = 0;
+                for (int k = 1; k <= 40; k++) {
+                  float x = -W + W * k / 20f, u = x / W;
+                  float t1 = top(u, H) * open, b1 = bot(u, H) * open;
+                  q.setColor(hi[(hue + k * 9) % 360]);
+                  q.setAlpha(70);
+                  q.setStrokeWidth(cell * 1.4f);
+                  c.drawLine(cx + px, cy + pt, cx + x, cy + t1, q);
+                  c.drawLine(cx + px, cy + pb, cx + x, cy + b1, q);
+                  q.setAlpha(255);
+                  q.setStrokeWidth(cell * 0.4f);
+                  c.drawLine(cx + px, cy + pt, cx + x, cy + t1, q);
+                  c.drawLine(cx + px, cy + pb, cx + x, cy + b1, q);
+                  if (k % 3 == 0 && k < 40) {
+                    float len = H * (0.18f + 0.24f * Math.abs((float) Math.sin(k * 2.7)));
+                    c.drawLine(cx + x, cy + t1, cx + x + u * len * 0.8f, cy + t1 - len, q);
+                    c.drawLine(cx + x, cy + b1, cx + x + u * len * 0.5f, cy + b1 + len * 0.6f, q);
+                  }
+                  px = x; pt = t1; pb = b1;
+                }
+                // стекающий код
+                for (int j = 0; j < 6; j++) {
+                  int period = 2600 + j * 230;
+                  float t = ((now + j * 911) % period) / (float) period;
+                  float u = -0.65f + j * 0.26f, edge = bot(u, H) * open, y = edge + t * t * H * 1.6f;
+                  for (int k = 0; k < 5; k++) {
+                    if (y - k * cell < edge) break;
+                    p.setColor(hi[(hue + j * 60) % 360]);
+                    p.setAlpha((int) ((1 - t) * (255 - k * 48)));
+                    c.drawText(code, (j * 5 + k + (int) (now / 200)) % code.length, 1, cx + u * W, cy + y - k * cell, p);
+                  }
+                }
+              }
+            }
+          }
+          EOF
+          BT=$ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)
+          JAR=$(ls $ANDROID_HOME/platforms/android-*/android.jar | sort -V | tail -1)
+          $BT/aapt2 compile --dir res -o res.zip
+          $BT/aapt2 link -I $JAR --manifest AndroidManifest.xml -o base.apk res.zip
+          javac -encoding UTF-8 -source 8 -target 8 -classpath $JAR -d cls src/*.java
+          $BT/d8 --min-api 26 --lib $JAR --output out $(find cls -name '*.class')
+          zip -j base.apk out/classes.dex
+          $BT/zipalign -f 4 base.apk eye.apk
+          keytool -genkeypair -keystore k.jks -storepass android -keypass android -alias k -keyalg RSA -validity 10000 -dname CN=eye
+          $BT/apksigner sign --ks k.jks --ks-pass pass:android eye.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eye-apk
+          path: eye.apk
